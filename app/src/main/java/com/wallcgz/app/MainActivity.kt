@@ -9,6 +9,7 @@ import com.wallcgz.app.ui.theme.WallcgzTheme
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        WallpaperScheduler.syncFolderScanSchedule(this)
         enableEdgeToEdge()
         setContent {
             WallcgzTheme {

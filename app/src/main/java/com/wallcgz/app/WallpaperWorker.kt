@@ -32,13 +32,6 @@ class WallpaperWorker(
         private const val MAX_INTERMEDIATE_PIXELS = 16_000_000L
     }
 
-    private data class WorkerSnapshot(
-        val folders: List<FolderEntry>,
-        val configVersion: Long,
-        val lastIndex: Int,
-        val isShuffle: Boolean
-    )
-
     override suspend fun doWork(): Result {
         val wallpaperManager = WallpaperManager.getInstance(context)
         if (!wallpaperManager.isWallpaperSupported || !wallpaperManager.isSetWallpaperAllowed) {
@@ -48,73 +41,23 @@ class WallpaperWorker(
             return Result.failure()
         }
 
-        // Snapshot configuration under lock
-        val snapshot = WallpaperPrefs.stateMutex.withLock {
-            val state = WallpaperPrefs.readState(context)
-            WorkerSnapshot(
-                folders = state.folders,
-                configVersion = state.configVersion,
-                lastIndex = WallpaperPrefs.getLastIndex(context),
-                isShuffle = state.isShuffle
-            )
+        val scan = FolderScanner.scanConfiguredFolders(context)
+        if (scan == null) {
+            chainShortIntervalIfNeeded()
+            return Result.failure()
         }
-
-        if (snapshot.folders.isEmpty()) return Result.failure()
-
-        val updatedFolders = ArrayList<FolderEntry>(snapshot.folders.size)
-        val imagePools = ArrayList<List<ScannedImage>>()
-
-        for (folder in snapshot.folders) {
-            when (val scanResult = FolderScanner.scan(context, folder.uri)) {
-                is FolderScanResult.PermissionLost -> {
-                    updatedFolders.add(folder.copy(imageCount = 0, hasPermission = false))
-                }
-                is FolderScanResult.Success -> {
-                    updatedFolders.add(
-                        folder.copy(
-                            name = scanResult.folderName,
-                            imageCount = scanResult.images.size,
-                            hasPermission = true
-                        )
-                    )
-                    imagePools.add(scanResult.images)
-                }
-            }
+        val configVersion = scan.configVersion
+        if (scan.outcome != MultiFolderOutcome.OK) {
+            chainShortIntervalIfNeeded()
+            return Result.failure()
         }
-
-        WallpaperPrefs.updateFoldersSnapshot(
-            context = context,
-            expectedVersion = snapshot.configVersion,
-            updatedFolders = updatedFolders
-        )
-
-        val images = WallpaperPlanner.flattenDistinctPools(imagePools) { it.uri.toString() }
-        val scanOutcome = WallpaperPlanner.evaluateMultiFolderScan(
-            updatedFolders.map { MultiFolderScanInput(it.hasPermission, it.imageCount) }
-        )
-
-        when (scanOutcome) {
-            MultiFolderOutcome.ALL_PERMISSIONS_LOST -> {
-                commitStatusIfCurrent(snapshot.configVersion, WallpaperStatus.PERMISSION_LOST)
-                return Result.failure()
-            }
-            MultiFolderOutcome.NO_USABLE_IMAGES -> {
-                commitStatusIfCurrent(snapshot.configVersion, WallpaperStatus.NO_USABLE_IMAGES)
-                return Result.failure()
-            }
-            MultiFolderOutcome.OK -> {
-                if (images.isEmpty()) {
-                    commitStatusIfCurrent(snapshot.configVersion, WallpaperStatus.NO_USABLE_IMAGES)
-                    return Result.failure()
-                }
-            }
-        }
+        val images = WallpaperPlanner.flattenDistinctPools(scan.imagePools) { it.uri.toString() }
 
         val (targetW, targetH) = getTargetDimensions(wallpaperManager)
         val candidateOrder = WallpaperPlanner.computeCandidateOrder(
             imageCount = images.size,
-            lastIndex = snapshot.lastIndex,
-            isShuffle = snapshot.isShuffle
+            lastIndex = WallpaperPrefs.getLastIndex(context),
+            isShuffle = WallpaperPrefs.readState(context).isShuffle
         )
 
         var lastDecodeFailure: String? = null
@@ -123,7 +66,7 @@ class WallpaperWorker(
 
         for (candidateIndex in candidateOrder) {
             // Abort early if the user modified the folder list while we were iterating
-            if (WallpaperPrefs.getConfigVersion(context) != snapshot.configVersion) {
+            if (WallpaperPrefs.getConfigVersion(context) != configVersion) {
                 chainShortIntervalIfNeeded()
                 return Result.success()
             }
@@ -143,7 +86,7 @@ class WallpaperWorker(
 
                 // Serialize wallpaper application + index commit with folder changes
                 val applyResult = WallpaperPrefs.stateMutex.withLock {
-                    if (WallpaperPrefs.getConfigVersion(context) != snapshot.configVersion) {
+                    if (WallpaperPrefs.getConfigVersion(context) != configVersion) {
                         // Folder list changed while decoding; discard stale bitmap
                         return@withLock Result.success()
                     }
@@ -198,10 +141,11 @@ class WallpaperWorker(
             WallpaperStatus.NO_USABLE_IMAGES
         }
         commitStatusIfCurrent(
-            snapshot.configVersion,
+            configVersion,
             terminalStatus,
             lastDecodeFailure
         )
+        chainShortIntervalIfNeeded()
         return Result.failure()
     }
 

@@ -41,7 +41,9 @@ data class WallpaperState(
     val target: WallpaperTarget,
     val status: WallpaperStatus,
     val statusDetail: String?,
-    val configVersion: Long
+    val configVersion: Long,
+    val autoScanIntervalMinutes: Int?,
+    val lastFolderScanMillis: Long?
 ) {
     val totalImageCount: Int
         get() = folders.filter { it.hasPermission }.sumOf { it.imageCount }
@@ -62,6 +64,8 @@ object WallpaperPrefs {
     private const val KEY_STATUS = "status"
     private const val KEY_STATUS_DETAIL = "status_detail"
     private const val KEY_CONFIG_VERSION = "config_version"
+    private const val KEY_AUTO_SCAN_INTERVAL_MINUTES = "auto_scan_interval_minutes"
+    private const val KEY_LAST_FOLDER_SCAN_MILLIS = "last_folder_scan_millis"
 
     private const val DEFAULT_INTERVAL_MINUTES = 60L
 
@@ -97,7 +101,10 @@ object WallpaperPrefs {
             target = target,
             status = status,
             statusDetail = p.getString(KEY_STATUS_DETAIL, null),
-            configVersion = p.getLong(KEY_CONFIG_VERSION, 0L)
+            configVersion = p.getLong(KEY_CONFIG_VERSION, 0L),
+            autoScanIntervalMinutes = p.getInt(KEY_AUTO_SCAN_INTERVAL_MINUTES, 0)
+                .takeIf { it >= WallpaperPlanner.MIN_PERIODIC_INTERVAL_MINUTES },
+            lastFolderScanMillis = p.getLong(KEY_LAST_FOLDER_SCAN_MILLIS, 0L).takeIf { it > 0L }
         )
     }
 
@@ -141,6 +148,7 @@ object WallpaperPrefs {
             .putInt(KEY_LAST_INDEX, -1)
             .putString(KEY_STATUS, nextStatus.name)
             .remove(KEY_STATUS_DETAIL)
+            .remove(KEY_LAST_FOLDER_SCAN_MILLIS)
             .putLong(KEY_CONFIG_VERSION, nextVersion)
         editor.apply()
     }
@@ -181,6 +189,7 @@ object WallpaperPrefs {
             .putInt(KEY_LAST_INDEX, -1)
             .putString(KEY_STATUS, nextStatus.name)
             .remove(KEY_STATUS_DETAIL)
+            .remove(KEY_LAST_FOLDER_SCAN_MILLIS)
             .putLong(KEY_CONFIG_VERSION, nextVersion)
             .apply()
 
@@ -190,29 +199,29 @@ object WallpaperPrefs {
     suspend fun updateFoldersSnapshot(
         context: Context,
         expectedVersion: Long,
-        updatedFolders: List<FolderEntry>
-    ) = stateMutex.withLock {
+        updatedFolders: List<FolderEntry>,
+        outcome: MultiFolderOutcome
+    ): Boolean = stateMutex.withLock {
         val p = prefs(context)
-        if (p.getLong(KEY_CONFIG_VERSION, 0L) != expectedVersion) return@withLock
+        if (p.getLong(KEY_CONFIG_VERSION, 0L) != expectedVersion) return@withLock false
 
         val currentStatus = readStatus(p)
         val editor = p.edit()
             .putString(KEY_FOLDERS_JSON, encodeFoldersJson(updatedFolders))
+            .putLong(KEY_LAST_FOLDER_SCAN_MILLIS, System.currentTimeMillis())
             .remove(KEY_FOLDER_URI)
             .remove(KEY_FOLDER_NAME)
             .remove(KEY_IMAGE_COUNT)
 
-        if (updatedFolders.isNotEmpty() && currentStatus != WallpaperStatus.WALLPAPER_DISALLOWED) {
-            when (evaluateOutcome(updatedFolders)) {
+        if (currentStatus != WallpaperStatus.WALLPAPER_DISALLOWED) {
+            when (outcome) {
                 MultiFolderOutcome.ALL_PERMISSIONS_LOST -> {
                     editor.putString(KEY_STATUS, WallpaperStatus.PERMISSION_LOST.name)
                     editor.remove(KEY_STATUS_DETAIL)
                 }
                 MultiFolderOutcome.NO_USABLE_IMAGES -> {
-                    if (currentStatus == WallpaperStatus.OK) {
-                        editor.putString(KEY_STATUS, WallpaperStatus.NO_USABLE_IMAGES.name)
-                        editor.remove(KEY_STATUS_DETAIL)
-                    }
+                    editor.putString(KEY_STATUS, WallpaperStatus.NO_USABLE_IMAGES.name)
+                    editor.remove(KEY_STATUS_DETAIL)
                 }
                 MultiFolderOutcome.OK -> {
                     if (currentStatus == WallpaperStatus.NO_USABLE_IMAGES ||
@@ -223,6 +232,18 @@ object WallpaperPrefs {
                     }
                 }
             }
+        }
+        editor.apply()
+        true
+    }
+
+    fun setAutoScanInterval(context: Context, minutes: Int?) {
+        require(minutes == null || minutes >= WallpaperPlanner.MIN_PERIODIC_INTERVAL_MINUTES)
+        val editor = prefs(context).edit()
+        if (minutes == null) {
+            editor.remove(KEY_AUTO_SCAN_INTERVAL_MINUTES)
+        } else {
+            editor.putInt(KEY_AUTO_SCAN_INTERVAL_MINUTES, minutes)
         }
         editor.apply()
     }

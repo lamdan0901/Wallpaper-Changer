@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
+import android.text.format.DateUtils
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
@@ -28,6 +30,7 @@ import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -42,6 +45,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedCard
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -49,15 +53,20 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
@@ -79,33 +88,12 @@ fun WallpaperChangerScreen() {
         WallpaperScheduler.observeManualChangeInProgress(context)
     }.collectAsState(initial = false)
 
-    // Refresh folder metadata & permission checks when returning to the app
+    val isManualScanRunning by remember(context) {
+        WallpaperScheduler.observeManualFolderScanInProgress(context)
+    }.collectAsState(initial = false)
+
     LifecycleResumeEffect(state.configVersion) {
-        val job = scope.launch {
-            val currentFolders = state.folders
-            if (currentFolders.isEmpty()) return@launch
-            val expectedVersion = state.configVersion
-            val refreshedFolders = withContext(Dispatchers.IO) {
-                currentFolders.map { folder ->
-                    when (val scanResult = FolderScanner.scan(context, folder.uri)) {
-                        is FolderScanResult.PermissionLost -> folder.copy(
-                            imageCount = 0,
-                            hasPermission = false
-                        )
-                        is FolderScanResult.Success -> folder.copy(
-                            name = scanResult.folderName,
-                            imageCount = scanResult.images.size,
-                            hasPermission = true
-                        )
-                    }
-                }
-            }
-            WallpaperPrefs.updateFoldersSnapshot(
-                context = context,
-                expectedVersion = expectedVersion,
-                updatedFolders = refreshedFolders
-            )
-        }
+        val job = scope.launch { FolderScanner.scanConfiguredFolders(context) }
         onPauseOrDispose { job.cancel() }
     }
 
@@ -136,6 +124,7 @@ fun WallpaperChangerScreen() {
                     }
                 }
                 WallpaperPrefs.addOrUpdateFolder(context, entry)
+                WallpaperScheduler.syncFolderScanSchedule(context)
                 val latestState = WallpaperPrefs.readState(context)
                 if (!latestState.isPaused && latestState.folders.any { it.hasPermission }) {
                     WallpaperScheduler.schedule(context, latestState.intervalMinutes)
@@ -164,12 +153,19 @@ fun WallpaperChangerScreen() {
         ) {
             FolderSectionCard(
                 state = state,
+                isManualScanRunning = isManualScanRunning,
                 onAddFolder = { folderPicker.launch(null) },
+                onScanNow = { WallpaperScheduler.scanFoldersNow(context) },
+                onSetAutoScan = { minutes ->
+                    WallpaperPrefs.setAutoScanInterval(context, minutes)
+                    WallpaperScheduler.syncFolderScanSchedule(context)
+                },
                 onRemoveFolder = { folderUri ->
                     scope.launch {
                         val remaining = WallpaperPrefs.removeFolder(context, folderUri)
                         if (remaining.isEmpty()) {
                             WallpaperScheduler.cancelScheduledRotations(context)
+                            WallpaperScheduler.syncFolderScanSchedule(context)
                         }
                     }
                 }
@@ -208,12 +204,29 @@ fun WallpaperChangerScreen() {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun FolderSectionCard(
     state: WallpaperState,
+    isManualScanRunning: Boolean,
     onAddFolder: () -> Unit,
+    onScanNow: () -> Unit,
+    onSetAutoScan: (Int?) -> Unit,
     onRemoveFolder: (Uri) -> Unit
 ) {
+    val context = LocalContext.current
+    var showAutoScanSettings by rememberSaveable { mutableStateOf(false) }
+    if (showAutoScanSettings && state.folders.isNotEmpty()) {
+        AutoScanDialog(
+            intervalMinutes = state.autoScanIntervalMinutes,
+            onDismiss = { showAutoScanSettings = false },
+            onSave = { minutes ->
+                onSetAutoScan(minutes)
+                showAutoScanSettings = false
+            }
+        )
+    }
+
     ElevatedCard(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier
@@ -306,17 +319,85 @@ private fun FolderSectionCard(
                 }
             }
 
-            Button(onClick = onAddFolder) {
-                Icon(
-                    imageVector = Icons.Outlined.CreateNewFolder,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = onAddFolder) {
+                    Icon(
+                        imageVector = Icons.Outlined.CreateNewFolder,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(if (state.folders.isEmpty()) "Choose Folder" else "Add Folder")
+                }
+                if (state.folders.isNotEmpty()) {
+                    OutlinedButton(onClick = onScanNow, enabled = !isManualScanRunning) {
+                        if (isManualScanRunning) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                        }
+                        Text(if (isManualScanRunning) "Scanning…" else "Scan now")
+                    }
+                    OutlinedButton(onClick = { showAutoScanSettings = true }) {
+                        val interval = state.autoScanIntervalMinutes?.toLong()
+                        Text(if (interval == null) {
+                            "Auto-scan off"
+                        } else {
+                            "Auto-scan ${WallpaperPlanner.formatIntervalLabel(interval)}"
+                        })
+                    }
+                }
+            }
+            state.lastFolderScanMillis?.let { millis ->
+                val scannedAt = DateUtils.formatDateTime(
+                    context, millis, DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_TIME
                 )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(if (state.folders.isEmpty()) "Choose Folder" else "Add Folder")
+                Text(
+                    text = "Last scan $scannedAt",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
     }
+}
+
+@Composable
+private fun AutoScanDialog(
+    intervalMinutes: Int?,
+    onDismiss: () -> Unit,
+    onSave: (Int?) -> Unit
+) {
+    val minimum = WallpaperPlanner.MIN_PERIODIC_INTERVAL_MINUTES
+    var input by rememberSaveable(intervalMinutes) { mutableStateOf((intervalMinutes ?: 60).toString()) }
+    val minutes = input.toIntOrNull()?.takeIf { it >= minimum }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Automatic folder scans") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = input,
+                    onValueChange = { input = it },
+                    label = { Text("Scan every (minutes)") },
+                    supportingText = { Text("Minimum $minimum minutes. Android may delay scans.") },
+                    isError = input.isNotEmpty() && minutes == null,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true
+                )
+                if (intervalMinutes != null) {
+                    TextButton(onClick = { onSave(null) }) { Text("Turn off auto-scan") }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = minutes != null, onClick = { minutes?.let(onSave) }) { Text("Save") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
 }
 
 @Composable

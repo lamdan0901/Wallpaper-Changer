@@ -9,6 +9,7 @@ A lightweight Android 15 / HyperOS 3 wallpaper rotator that sets **static** bitm
 - **Target Screen Choice**: Apply to **Home** (`FLAG_SYSTEM`), **Lock** (`FLAG_LOCK`), or **Both** (`FLAG_SYSTEM | FLAG_LOCK`). Defaults to Home Screen for safest HyperOS Lock Screen clock/depth preservation.
 - **Multi-Folder Storage Access Framework (SAF) Scanning**:
   - Pick and manage **multiple** wallpaper folders (`Choose Folder` / `Add Folder` via `ActivityResultContracts.OpenDocumentTree`) with persistable read permissions and per-folder removal.
+  - Use **Scan now** to refresh the selected folders' image counts and access status. Open **Auto-scan** to set a recurring background scan of 15 minutes or more. The scan schedule runs independently of wallpaper rotation.
   - Scans each selected folder and nested subfolders (up to 4 levels deep, skipping hidden `.` folders and files) via `DocumentsContract` with `DocumentFile` fallback, then combines images into a deduplicated pool.
   - Matches `image/*` MIME types and common image extensions (`.jpg`, `.jpeg`, `.png`, `.webp`, `.heic`, `.heif`, `.avif`, `.bmp`, `.gif`) even when providers report missing or `application/octet-stream` MIME types.
 - **Bounded-Memory Decoding**:

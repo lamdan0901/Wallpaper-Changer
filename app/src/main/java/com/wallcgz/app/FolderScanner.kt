@@ -5,6 +5,11 @@ import android.net.Uri
 import android.provider.DocumentsContract
 import android.util.Log
 import androidx.documentfile.provider.DocumentFile
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 data class ScannedImage(
     val uri: Uri,
@@ -19,16 +24,59 @@ sealed interface FolderScanResult {
     ) : FolderScanResult
 }
 
+data class ConfiguredFolderScan(
+    val configVersion: Long,
+    val outcome: MultiFolderOutcome,
+    val imagePools: List<List<ScannedImage>>
+)
+
 object FolderScanner {
     private const val TAG = "FolderScanner"
     private const val MAX_DEPTH = 4
     private const val MAX_IMAGES = 2000
+    private val scanMutex = Mutex()
 
     private val CHILD_PROJECTION = arrayOf(
         DocumentsContract.Document.COLUMN_DOCUMENT_ID,
         DocumentsContract.Document.COLUMN_DISPLAY_NAME,
         DocumentsContract.Document.COLUMN_MIME_TYPE
     )
+
+    suspend fun scanConfiguredFolders(context: Context): ConfiguredFolderScan? =
+        withContext(Dispatchers.IO) {
+            scanMutex.withLock {
+                val state = WallpaperPrefs.stateMutex.withLock { WallpaperPrefs.readState(context) }
+                if (state.folders.isEmpty()) return@withLock null
+
+                val updatedFolders = ArrayList<FolderEntry>(state.folders.size)
+                val imagePools = ArrayList<List<ScannedImage>>(state.folders.size)
+                for (folder in state.folders) {
+                    ensureActive()
+                    when (val result = scan(context, folder.uri)) {
+                        FolderScanResult.PermissionLost -> {
+                            updatedFolders.add(folder.copy(imageCount = 0, hasPermission = false))
+                        }
+                        is FolderScanResult.Success -> {
+                            updatedFolders.add(folder.copy(
+                                name = result.folderName,
+                                imageCount = result.images.size,
+                                hasPermission = true
+                            ))
+                            imagePools.add(result.images)
+                        }
+                    }
+                }
+
+                ensureActive()
+                val outcome = WallpaperPlanner.evaluateMultiFolderScan(
+                    updatedFolders.map { MultiFolderScanInput(it.hasPermission, it.imageCount) }
+                )
+                val saved = WallpaperPrefs.updateFoldersSnapshot(
+                    context, state.configVersion, updatedFolders, outcome
+                )
+                if (saved) ConfiguredFolderScan(state.configVersion, outcome, imagePools) else null
+            }
+        }
 
     fun scan(context: Context, folderUri: Uri): FolderScanResult {
         val folder = DocumentFile.fromTreeUri(context, folderUri)
