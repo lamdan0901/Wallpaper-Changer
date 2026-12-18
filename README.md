@@ -5,7 +5,7 @@ A lightweight Android 15 / HyperOS 3 wallpaper rotator that sets **static** bitm
 ## Features
 
 - **Static Wallpaper Application (`WallpaperManager`)**: Applies center-cropped static bitmaps with `allowBackup = false` (avoids Google Backup re-uploads on every rotation).
-- **Fill (Center-Crop) Scaling**: Preserves each image's original aspect ratio (never stretched or letterboxed), scaling uniformly to cover `WallpaperManager.desiredMinimumWidth × desiredMinimumHeight` (or display metrics) and trimming overhanging edges from the center.
+- **Fill (Center-Crop) Scaling**: Preserves each image's original aspect ratio (never stretched or letterboxed), scaling uniformly to cover the device's physical display dimensions in natural orientation (`WindowManager` / display metrics) and passing an explicit full-frame `visibleCropHint` so launchers don't over-crop via inflated scrolling-width hints.
 - **Target Screen Choice**: Apply to **Home** (`FLAG_SYSTEM`), **Lock** (`FLAG_LOCK`), or **Both** (`FLAG_SYSTEM | FLAG_LOCK`). Defaults to Home Screen for safest HyperOS Lock Screen clock/depth preservation.
 - **Multi-Folder Storage Access Framework (SAF) Scanning**:
   - Pick and manage **multiple** wallpaper folders (`Choose Folder` / `Add Folder` via `ActivityResultContracts.OpenDocumentTree`) with persistable read permissions and per-folder removal.

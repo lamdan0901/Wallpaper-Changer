@@ -150,6 +150,59 @@ class WallpaperPlannerTest {
         assertTrue(spec.cropHeight in 1..spec.scaledHeight)
         assertTrue(spec.cropLeft >= 0 && spec.cropLeft + spec.cropWidth <= spec.scaledWidth)
         assertTrue(spec.cropTop >= 0 && spec.cropTop + spec.cropHeight <= spec.scaledHeight)
+        val expectedAspect = 1080f / 2400f
+        val actualAspect = spec.cropWidth.toFloat() / spec.cropHeight.toFloat()
+        assertTrue(
+            "Expected clamped crop aspect ~$expectedAspect, got $actualAspect (${spec.cropWidth}x${spec.cropHeight})",
+            kotlin.math.abs(actualAspect - expectedAspect) < 0.02f
+        )
+    }
+
+    @Test
+    fun cappedDecodeSpecPreservesFullHeightForPortraitPhotoOnTallScreen() {
+        val spec = WallpaperPlanner.computeCappedDecodeSpec(
+            srcWidth = 3551,
+            srcHeight = 5326,
+            targetWidth = 1200,
+            targetHeight = 2670,
+            maxIntermediatePixels = 16_000_000L
+        )
+
+        assertEquals(1780, spec.scaledWidth)
+        assertEquals(2670, spec.scaledHeight)
+        assertEquals(290, spec.cropLeft)
+        assertEquals(0, spec.cropTop)
+        assertEquals(1200, spec.cropWidth)
+        assertEquals(2670, spec.cropHeight)
+    }
+
+    @Test
+    fun targetDisplaySizeUsesPhysicalDimensionsAndUnrotatesQuarterTurn() {
+        assertEquals(
+            1200 to 2670,
+            WallpaperPlanner.computeTargetDisplaySize(
+                displayWidth = 1200,
+                displayHeight = 2670,
+                isQuarterTurnRotated = false
+            )
+        )
+        assertEquals(
+            1200 to 2670,
+            WallpaperPlanner.computeTargetDisplaySize(
+                displayWidth = 2670,
+                displayHeight = 1200,
+                isQuarterTurnRotated = true
+            )
+        )
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun targetDisplaySizeRejectsNonPositiveDimensions() {
+        WallpaperPlanner.computeTargetDisplaySize(
+            displayWidth = 0,
+            displayHeight = 2670,
+            isQuarterTurnRotated = false
+        )
     }
 
     @Test

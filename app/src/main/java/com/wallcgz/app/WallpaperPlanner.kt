@@ -175,6 +175,26 @@ object WallpaperPlanner {
     }
 
     /**
+     * Resolves the target wallpaper dimensions from physical display bounds, swapping width and
+     * height back to the device's natural orientation when the display is rotated 90° or 270°
+     * (e.g., if background rotation runs while watching landscape media).
+     */
+    fun computeTargetDisplaySize(
+        displayWidth: Int,
+        displayHeight: Int,
+        isQuarterTurnRotated: Boolean = false
+    ): Pair<Int, Int> {
+        require(displayWidth > 0 && displayHeight > 0) {
+            "Display dimensions must be positive: ${displayWidth}x${displayHeight}"
+        }
+        return if (isQuarterTurnRotated) {
+            displayHeight to displayWidth
+        } else {
+            displayWidth to displayHeight
+        }
+    }
+
+    /**
      * Computes the center-crop region in source coordinates and power-of-two sample size
      * for [android.graphics.BitmapRegionDecoder].
      */
@@ -254,8 +274,17 @@ object WallpaperPlanner {
             scaledH = (scaledH * downscale).roundToInt().coerceAtLeast(1)
         }
 
-        val cropW = min(targetWidth, scaledW)
-        val cropH = min(targetHeight, scaledH)
+        val targetAspect = targetWidth.toFloat() / targetHeight.toFloat()
+        val scaledAspect = scaledW.toFloat() / scaledH.toFloat()
+        val (cropW, cropH) = if (scaledAspect > targetAspect) {
+            val h = min(targetHeight, scaledH)
+            val w = min(scaledW, (h * targetAspect).roundToInt().coerceAtLeast(1))
+            w to h
+        } else {
+            val w = min(targetWidth, scaledW)
+            val h = min(scaledH, (w / targetAspect).roundToInt().coerceAtLeast(1))
+            w to h
+        }
         val cropLeft = (scaledW - cropW) / 2
         val cropTop = (scaledH - cropH) / 2
 

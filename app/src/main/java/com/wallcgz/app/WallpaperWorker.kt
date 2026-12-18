@@ -8,9 +8,14 @@ import android.graphics.BitmapFactory
 import android.graphics.BitmapRegionDecoder
 import android.graphics.ImageDecoder
 import android.graphics.Rect
+import android.hardware.display.DisplayManager
 import android.net.Uri
 import android.os.Build
+import android.util.DisplayMetrics
 import android.util.Log
+import android.view.Display
+import android.view.Surface
+import android.view.WindowManager
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import kotlinx.coroutines.sync.withLock
@@ -53,7 +58,7 @@ class WallpaperWorker(
         }
         val images = WallpaperPlanner.flattenDistinctPools(scan.imagePools) { it.uri.toString() }
 
-        val (targetW, targetH) = getTargetDimensions(wallpaperManager)
+        val (targetW, targetH) = getTargetDimensions()
         val candidateOrder = WallpaperPlanner.computeCandidateOrder(
             imageCount = images.size,
             lastIndex = WallpaperPrefs.getLastIndex(context),
@@ -92,9 +97,10 @@ class WallpaperWorker(
                     }
 
                     val activeTarget = WallpaperPrefs.readState(context).target
+                    val visibleCropHint = Rect(0, 0, bitmap.width, bitmap.height)
                     val wallpaperId = wallpaperManager.setBitmap(
                         bitmap,
-                        null,
+                        visibleCropHint,
                         false, // allowBackup = false (avoids Google Backup re-uploads)
                         activeTarget.flags
                     )
@@ -307,16 +313,42 @@ class WallpaperWorker(
         }
     }
 
-    private fun getTargetDimensions(wallpaperManager: WallpaperManager): Pair<Int, Int> {
-        val metrics = Resources.getSystem().displayMetrics
-        val displayW = metrics.widthPixels
-        val displayH = metrics.heightPixels
+    private fun getTargetDimensions(): Pair<Int, Int> {
+        val display = context.getSystemService(DisplayManager::class.java)
+            ?.getDisplay(Display.DEFAULT_DISPLAY)
+        if (display == null) {
+            val metrics = Resources.getSystem().displayMetrics
+            return WallpaperPlanner.computeTargetDisplaySize(
+                displayWidth = metrics.widthPixels,
+                displayHeight = metrics.heightPixels
+            )
+        }
 
-        val desiredW = wallpaperManager.desiredMinimumWidth
-        val desiredH = wallpaperManager.desiredMinimumHeight
+        val isQuarterTurnRotated = display.rotation == Surface.ROTATION_90 ||
+            display.rotation == Surface.ROTATION_270
 
-        val width = if (desiredW > 0) desiredW else displayW
-        val height = if (desiredH > 0) desiredH else displayH
-        return Pair(width, height)
+        val (rawWidth, rawHeight) = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val bounds = context.createDisplayContext(display)
+                .getSystemService(WindowManager::class.java)
+                ?.maximumWindowMetrics
+                ?.bounds
+            if (bounds != null) {
+                bounds.width() to bounds.height()
+            } else {
+                val metrics = Resources.getSystem().displayMetrics
+                metrics.widthPixels to metrics.heightPixels
+            }
+        } else {
+            val metrics = DisplayMetrics()
+            @Suppress("DEPRECATION")
+            display.getRealMetrics(metrics)
+            metrics.widthPixels to metrics.heightPixels
+        }
+
+        return WallpaperPlanner.computeTargetDisplaySize(
+            displayWidth = rawWidth,
+            displayHeight = rawHeight,
+            isQuarterTurnRotated = isQuarterTurnRotated
+        )
     }
 }
